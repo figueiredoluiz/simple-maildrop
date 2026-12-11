@@ -12,14 +12,16 @@ vi.stubGlobal("fetch", mockedFetch);
 
 const runTimedRequest = async (customFetch: NonNullable<MaildropOptions["fetch"]>) => {
   vi.useFakeTimers();
-  const client = Maildrop({ fetch: customFetch, timeout: 25 });
-  const request = client.getStatus().catch((error: unknown) => error);
-  await vi.advanceTimersByTimeAsync(25);
-  const error = await request;
-  vi.useRealTimers();
-
-  expect(error).toBeInstanceOf(MaildropTimeoutError);
-  return error;
+  try {
+    const client = Maildrop({ fetch: customFetch, timeout: 25 });
+    const request = client.getStatus().catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(25);
+    const error = await request;
+    expect(error).toBeInstanceOf(MaildropTimeoutError);
+    return error;
+  } finally {
+    vi.useRealTimers();
+  }
 };
 
 describe("Maildrop", () => {
@@ -182,18 +184,27 @@ describe("Maildrop", () => {
   });
 
   it("reports timeouts while streaming the response body", async () => {
-    const customFetch = vi.fn(
-      (_input: RequestInfo | URL, init?: RequestInit) =>
-        new Promise<Response>((resolve) => {
-          init?.signal?.addEventListener("abort", () =>
-            resolve({
-              ok: true,
-              json: () => Promise.reject(new DOMException("aborted", "AbortError")),
-            } as Response),
-          );
-        }),
-    );
+    let readingAtAbort = false;
+    const customFetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockImplementation(async (_input, init) => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            init?.signal?.addEventListener(
+              "abort",
+              () => {
+                readingAtAbort = response.bodyUsed;
+                controller.error(new DOMException("aborted", "AbortError"));
+              },
+              { once: true },
+            );
+          },
+        });
+        const response = new Response(stream);
+        return response;
+      });
     await runTimedRequest(customFetch);
+    expect(readingAtAbort).toBe(true);
   });
 
   it.each([0, Number.POSITIVE_INFINITY])("rejects invalid timeout %s", (timeout) => {
