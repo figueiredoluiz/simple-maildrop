@@ -1,5 +1,11 @@
 # Simple Maildrop
 
+[![License: MIT](https://img.shields.io/github/license/figueiredoluiz/simple-maildrop)](LICENSE)
+[![CI status on main](https://github.com/figueiredoluiz/simple-maildrop/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/figueiredoluiz/simple-maildrop/actions/workflows/ci.yml)
+[![Coverage gate: 100%](https://img.shields.io/badge/coverage%20gate-100%25-brightgreen)](vitest.config.ts)
+[![npm version](https://img.shields.io/npm/v/simple-maildrop)](https://www.npmjs.com/package/simple-maildrop)
+[![Monthly npm downloads](https://img.shields.io/npm/dm/simple-maildrop)](https://www.npmjs.com/package/simple-maildrop)
+
 A simple TypeScript library for interacting with the Maildrop API.
 Get more information about the Maildrop service at [maildrop.cc](https://maildrop.cc/).
 
