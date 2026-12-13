@@ -47,7 +47,7 @@ failures throw `MaildropHttpError`, invalid responses throw
 `MaildropResponseError`, and timeouts throw `MaildropTimeoutError`.
 
 ```typescript
-import Maildrop, { MaildropApiError, MaildropError, type Message } from 'simple-maildrop';
+import Maildrop, { MaildropError, type Message } from 'simple-maildrop';
 
 const { inbox }: { inbox: Message[] | null } =
   await Maildrop().getMailbox({ mailbox: 'test' });
@@ -56,11 +56,7 @@ try {
   await Maildrop().getMessage({ mailbox: 'test', id: 'missing' });
 } catch (error) {
   if (error instanceof MaildropError) {
-    console.error('Maildrop request failed', error);
-  }
-
-  if (error instanceof MaildropApiError) {
-    console.error(error.errors);
+    console.error('Maildrop request failed', error.name);
   }
 }
 ```
@@ -97,11 +93,32 @@ const maildrop = Maildrop({
 ```
 
 The client uses the global `fetch` by default. Supplying `fetch` is useful for
-tests or applications with a custom transport. Requests time out after ten
-seconds by default.
+tests or applications with a custom transport. The transport must return an
+unconsumed response with a readable byte stream or a `null` body. JavaScript
+adapters can also supply an async iterable byte stream. Requests time out after
+ten seconds by default. The maximum supported timeout is 2,147,483,647 ms.
+An asynchronous `destroy()` hook on a legacy byte stream should return a promise
+that settles when teardown finishes. An evented adapter must pair `on()` with
+`off()` or `removeListener()` and can signal completion with a terminal `close`
+event. After cancellation or EOF, the client leaves a single passive error
+listener on an evented body until teardown is signaled and the iterator has
+finished closing. A legacy iterator can still deliver buffered bytes or reach
+EOF after `close`, within the request deadline. The client calls `destroy()`
+when it stops reading before EOF.
+Use the final endpoint URL because the client rejects HTTP redirects.
+
+The client rejects successful response bodies larger than 8 MiB with
+`MaildropResponseError`. For HTTP errors, the client retains the first 64 KiB
+of the response in `MaildropHttpError.body`, decoded as text. Redirect errors
+report the status with an empty body.
+Responses that exceed a smaller byte limit declared by a custom transport's
+`size` option are rejected with `MaildropResponseError`.
 
 `html` and `data` contain message content supplied by email senders. Treat both
 fields as untrusted input and sanitize them before rendering.
+Use synthetic data in Maildrop. Its inboxes and aliases are publicly
+accessible. Log selected diagnostic fields, since full error objects can
+contain partial email contents. [Maildrop privacy policy](https://maildrop.cc/privacy/)
 
 ## Usage
 

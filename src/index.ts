@@ -1,4 +1,19 @@
 import {
+  MaildropApiError,
+  MaildropHttpError,
+  MaildropResponseError,
+  MaildropTimeoutError,
+} from "./errors.js";
+import { nodeBodyClosedEarly } from "./node-response-body.js";
+import {
+  ignoreCleanupError,
+  maxErrorBodyBytes,
+  prematureBodyClose,
+} from "./response-body-shared.js";
+import { readResponseBody } from "./response-body.js";
+import type { ResponseDeadline } from "./response-body.js";
+import { cancelResponseBody } from "./response-stream.js";
+import {
   GET_MAILBOX,
   GET_MESSAGE,
   GET_PING,
@@ -11,7 +26,6 @@ import type {
   AltInboxResponse,
   DeleteMessageResponse,
   EmptyVariables,
-  GraphQLError,
   GraphQLPayload,
   MaildropOptions,
   MailboxResponse,
@@ -23,10 +37,36 @@ import type {
   StatisticsResponse,
   StatusResponse,
 } from "./types.js";
-export type * from "./types.js";
+export {
+  MaildropApiError,
+  MaildropError,
+  MaildropHttpError,
+  MaildropResponseError,
+  MaildropTimeoutError,
+} from "./errors.js";
+export type {
+  AltInboxResponse,
+  DeleteMessageResponse,
+  EmptyVariables,
+  GraphQLError,
+  GraphQLPayload,
+  MaildropOptions,
+  MailboxResponse,
+  MailboxVariables,
+  Message,
+  MessageResponse,
+  MessageVariables,
+  PingResponse,
+  PingVariables,
+  StatisticsResponse,
+  StatusResponse,
+} from "./types.js";
 
 const baseUrl = "https://api.maildrop.cc/graphql";
 const defaultTimeout = 10_000;
+const maxTimeout = 2_147_483_647;
+const maxResponseBytes = 8 * 1024 * 1024;
+const redirectStatuses = new Set([301, 302, 303, 307, 308]);
 
 type ResolvedMaildropOptions = {
   endpoint: string;
@@ -38,51 +78,40 @@ type Validator<V> = {
   (...[,]: [V | undefined]): V;
 };
 
-export abstract class MaildropError extends Error {}
-
-export class MaildropApiError extends MaildropError {
-  readonly errors: readonly GraphQLError[];
-  readonly data: unknown;
-
-  constructor(errors: readonly GraphQLError[], data?: unknown) {
-    super(errors.map(({ message }) => message).join("; "));
-    this.name = "MaildropApiError";
-    this.errors = errors;
-    this.data = data;
-  }
-}
-
-export class MaildropHttpError extends MaildropError {
-  readonly status: number;
-  readonly body: string;
-
-  constructor(status: number, body: string) {
-    super(`Maildrop API request failed with status ${status}`);
-    this.name = "MaildropHttpError";
-    this.status = status;
-    this.body = body;
-  }
-}
-
-export class MaildropResponseError extends MaildropError {
-  constructor(message: string, cause: unknown) {
-    super(message, { cause });
-    this.name = "MaildropResponseError";
-  }
-}
-
-export class MaildropTimeoutError extends MaildropError {
-  readonly timeout: number;
-
-  constructor(timeout: number, cause: unknown) {
-    super(`Maildrop API request timed out after ${timeout}ms`, { cause });
-    this.name = "MaildropTimeoutError";
-    this.timeout = timeout;
-  }
-}
-
 const isAbortError = (error: unknown): boolean =>
   error instanceof Error && error.name === "AbortError";
+
+const readGraphQLData = async <R>(
+  response: Response,
+  deadline: ResponseDeadline,
+  timeoutReason: DOMException,
+): Promise<R> => {
+  let payload: GraphQLPayload<R>;
+  try {
+    const text = await readResponseBody(response, maxResponseBytes, false, deadline);
+    payload = JSON.parse(text) as GraphQLPayload<R>;
+  } catch (error) {
+    if (
+      error instanceof MaildropResponseError ||
+      isAbortError(error) ||
+      deadline.request.signal.reason === timeoutReason
+    ) {
+      throw error;
+    }
+
+    throw new MaildropResponseError("Maildrop API returned invalid JSON", error);
+  }
+
+  if (payload.errors?.length) {
+    throw new MaildropApiError(payload.errors, payload.data);
+  }
+
+  if (payload.data === undefined) {
+    throw new MaildropApiError([{ message: "Maildrop API returned no data" }]);
+  }
+
+  return payload.data;
+};
 
 const graphQLRequest = async <V, R>(
   query: string,
@@ -90,14 +119,18 @@ const graphQLRequest = async <V, R>(
   options: ResolvedMaildropOptions,
 ): Promise<R> => {
   const controller = new AbortController();
-  const timeoutReason = {};
+  const deadline: ResponseDeadline = { request: controller };
+  const timeoutReason = new DOMException("The Maildrop request reached its deadline", "AbortError");
   const timeoutId = setTimeout(() => {
+    const { nativeBody, legacyClosed } = deadline;
+    deadline.closedBeforeTimeout = legacyClosed === true || nodeBodyClosedEarly(nativeBody);
     controller.abort(timeoutReason);
   }, options.timeout);
 
   try {
     const response = await options.fetch(options.endpoint, {
       method: "POST",
+      redirect: "manual",
       headers: {
         accept: "application/json",
         "content-type": "application/json",
@@ -107,32 +140,22 @@ const graphQLRequest = async <V, R>(
       signal: controller.signal,
     });
 
+    if (redirectStatuses.has(response.status)) {
+      // The status is already available even if canceling the body fails.
+      void cancelResponseBody(response).catch(ignoreCleanupError);
+      controller.abort();
+      throw new MaildropHttpError(response.status, "");
+    }
+
     if (!response.ok) {
-      throw new MaildropHttpError(response.status, await response.text());
+      const prefix = await readResponseBody(response, maxErrorBodyBytes, true, deadline);
+      throw new MaildropHttpError(response.status, prefix);
     }
 
-    let payload: GraphQLPayload<R>;
-    try {
-      payload = (await response.json()) as GraphQLPayload<R>;
-    } catch (error) {
-      if (isAbortError(error)) {
-        throw error;
-      }
-
-      throw new MaildropResponseError("Maildrop API returned invalid JSON", error);
-    }
-
-    if (payload.errors?.length) {
-      throw new MaildropApiError(payload.errors, payload.data);
-    }
-
-    if (payload.data === undefined) {
-      throw new MaildropApiError([{ message: "Maildrop API returned no data" }]);
-    }
-
-    return payload.data;
+    return await readGraphQLData<R>(response, deadline, timeoutReason);
   } catch (error) {
     if (controller.signal.reason === timeoutReason) {
+      if (deadline.closedBeforeTimeout) throw prematureBodyClose();
       throw new MaildropTimeoutError(options.timeout, error);
     }
 
@@ -190,8 +213,10 @@ const Maildrop = (clientOptions: MaildropOptions = {}) => {
     timeout: clientOptions.timeout ?? defaultTimeout,
   };
 
-  if (!Number.isFinite(options.timeout) || options.timeout <= 0) {
-    throw new RangeError("Maildrop timeout must be a positive finite number");
+  if (!Number.isFinite(options.timeout) || options.timeout <= 0 || options.timeout > maxTimeout) {
+    throw new RangeError(
+      `Maildrop timeout must be a positive finite number at most ${maxTimeout}ms`,
+    );
   }
 
   return {
