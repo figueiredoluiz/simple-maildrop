@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.0
+
+- Declared the existing Maildrop client methods, request options, response types, and error classes stable.
+- Refused HTTP redirects and limited successful responses to 8 MiB and retained HTTP error bodies to 64 KiB.
+- Enforced request deadlines during response streaming and improved cleanup for Web streams, Node streams, and legacy async iterables.
+- Added property-based tests, stream lifecycle coverage, and dependency audits in CI.
+
 ## 0.4.0
 
 - Added typed results for every Maildrop GraphQL operation.
