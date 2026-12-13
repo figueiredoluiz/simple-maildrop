@@ -180,9 +180,9 @@ pnpm run hooks:install
 
 Pre-commit checks the staged snapshot. Pre-push checks the commit at each
 outgoing branch or tag tip and requires the offline test suite to pass. Both
-hooks run typecheck, Oxlint, and the local Codacy rules across `src/` and
-`tests/`. The included rules cover the ESLint, complexity, and security findings
-tracked in this project.
+hooks run typecheck and Oxlint. The local Codacy rules scan TypeScript in
+`src/` and `tests/` and JavaScript modules in `scripts/`. The included rules
+cover the ESLint, complexity, and security findings tracked in this project.
 Codacy's hosted rules are configured separately.
 
 Run `pnpm run codacy:check` to scan the staged snapshot on demand. Rerun the

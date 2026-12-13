@@ -1,8 +1,8 @@
 import { spawnSync } from "node:child_process";
 import {
-  chmodSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -25,7 +25,11 @@ const codacyConfig = {
         "no-unnecessary-condition",
         "no-unused-vars",
         "require-await",
-      ].map((rule) => ({ patternId: `ESLint9_@typescript-eslint_${rule}` })),
+      ].map((rule) => ({ patternId: `ESLint9_@typescript-eslint_${rule}` })).concat([
+        { patternId: "ESLint9_security_detect-non-literal-fs-filename" },
+        { patternId: "ESLint9_security_detect-object-injection" },
+        { patternId: "ESLint9_@typescript-eslint_no-dynamic-delete" },
+      ]),
     },
     {
       toolId: "Lizard",
@@ -66,8 +70,21 @@ function git(args, options) {
 
 function codacyCli(toolsDir) {
   const cli = join(toolsDir, "node_modules", "@codacy", "analysis-cli", "dist", "index.js");
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- Fixed package path beneath Git's analyzer directory.
   if (!existsSync(cli)) throw new Error("Install the analyzers with pnpm run hooks:install.");
   return cli;
+}
+
+function needsHook({ path, source }) {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- Fixed hook name under Git's common hooks directory.
+  const entry = lstatSync(path, { throwIfNoEntry: false });
+  if (!entry) return true;
+  if (!entry.isFile()) throw new Error(`Existing Git hook is not a regular file: ${path}`);
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- Inspect the existing regular hook before writing anything.
+  const installedSource = readFileSync(path, "utf8");
+  if (installedSource !== source) throw new Error(`Existing Git hook would be overwritten: ${path}`);
+  if ((entry.mode & 0o111) === 0) throw new Error(`Existing Git hook is not executable: ${path}`);
+  return false;
 }
 
 function installHooks(commonDir, toolsDir) {
@@ -82,11 +99,7 @@ function installHooks(commonDir, toolsDir) {
     path: join(hooksDir, name),
     source: `#!/bin/sh\nexec node "$(dirname "$0")/simple-maildrop-check.mjs" ${name}\n`,
   }));
-  for (const { path, source } of hooks) {
-    if (existsSync(path) && readFileSync(path, "utf8") !== source) {
-      throw new Error(`Existing Git hook would be overwritten: ${path}`);
-    }
-  }
+  const missingHooks = hooks.filter(needsHook);
 
   const env = { ...process.env, CODACY_GLOBAL_DIR: toolsDir };
   run("npm", [
@@ -98,68 +111,77 @@ function installHooks(commonDir, toolsDir) {
     ...codacyConfig.tools.flatMap(({ toolId }) => ["--tool", toolId]),
   ], { env });
 
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- Git supplies the common directory; the child name is fixed.
   mkdirSync(hooksDir, { recursive: true });
   copyFileSync(fileURLToPath(import.meta.url), join(hooksDir, "simple-maildrop-check.mjs"));
-  for (const { path, source } of hooks) {
-    if (!existsSync(path)) writeFileSync(path, source, { flag: "wx" });
-    chmodSync(path, 0o755);
+  for (const { path, source } of missingHooks) {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- Exclusive creation under Git's common hooks directory.
+    writeFileSync(path, source, { flag: "wx", mode: 0o755 });
   }
   console.log("Installed the simple-maildrop pre-commit and pre-push hooks.");
 }
 
-function analyze(cwd, env, toolsDir, scratch, fileCount) {
-  const config = join(scratch, "codacy.config.json");
-  const output = join(scratch, "codacy-result.json");
-  writeFileSync(config, JSON.stringify(codacyConfig));
-  const analysis = spawnSync(process.execPath, [
-    codacyCli(toolsDir), "analyze", ".", "--no-update-notifier", "--no-log",
-    "--fail-if-missing", "--config-file", config,
-    "--files", "src/**/*.ts", "tests/**/*.ts",
-    "--parallel-tools", "3", "--tool-timeout", "60000",
-    "--output-format", "json", "--output", output,
-  ], {
-    cwd,
-    env: { ...env, CODACY_GLOBAL_DIR: toolsDir },
-    stdio: ["ignore", "inherit", "inherit"],
-  });
-  if (analysis.error) throw analysis.error;
-  if (!existsSync(output)) {
-    throw new Error(`Codacy did not write a report (${analysis.signal ?? analysis.status}).`);
+function verifyToolResult(report, toolId, fileCount) {
+  const result = report.toolResults.find((tool) => tool.toolId === toolId);
+  if (!result || result.status !== "success" || result.errorCount !== 0 || result.filesAnalyzed !== fileCount) {
+    throw new Error(`Codacy did not complete ${toolId} on all ${fileCount} source files.`);
   }
+  return `${toolId} (${result.filesAnalyzed} files)`;
+}
 
-  const report = JSON.parse(readFileSync(output, "utf8"));
+function verifyReport(report, fileCount) {
   for (const issue of report.issues) {
     console.error(`${issue.filePath}:${issue.line} ${issue.patternId} ${issue.message}`);
   }
   for (const error of report.errors) console.error(error);
-  const toolNames = [];
-  for (const { toolId } of codacyConfig.tools) {
-    const result = report.toolResults.find((tool) => tool.toolId === toolId);
-    if (!result || result.status !== "success" || result.errorCount !== 0 || result.filesAnalyzed !== fileCount) {
-      throw new Error(`Codacy did not complete ${toolId} on all ${fileCount} TypeScript files.`);
-    }
-    toolNames.push(`${toolId} (${result.filesAnalyzed} files)`);
-  }
   if (report.errors.length || report.issues.length) throw new Error("Codacy reported findings or errors.");
-  if (analysis.status !== 0) throw new Error(`Codacy failed (${analysis.signal ?? analysis.status}).`);
+  return codacyConfig.tools.map(({ toolId }) => verifyToolResult(report, toolId, fileCount));
+}
+
+function analyze(cwd, env, toolsDir, scratch, fileCount) {
+  const config = join(scratch, "codacy.config.json");
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- Fixed filename in a private mkdtemp directory.
+  writeFileSync(config, JSON.stringify(codacyConfig));
+  const analysis = spawnSync(process.execPath, [
+    codacyCli(toolsDir), "analyze", ".", "--no-update-notifier", "--no-log",
+    "--fail-if-missing", "--config-file", config,
+    "--files", "src/**/*.ts", "tests/**/*.ts", "scripts/**/*.mjs",
+    "--parallel-tools", "3", "--tool-timeout", "60000",
+    "--output-format", "json",
+  ], {
+    cwd,
+    env: { ...env, CODACY_GLOBAL_DIR: toolsDir },
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  if (analysis.error) throw analysis.error;
+  const status = analysis.signal ?? analysis.status;
+  if (!analysis.stdout.trim()) throw new Error(`Codacy did not produce a report (${status}).`);
+
+  const toolNames = verifyReport(JSON.parse(analysis.stdout), fileCount);
+  if (analysis.status !== 0) throw new Error(`Codacy failed (${status}).`);
   console.log(`Codacy passed: ${toolNames.join(", ")}.`);
+}
+
+function snapshotEnvironment() {
+  const gitVars = new Set(git(["rev-parse", "--local-env-vars"]).split("\n"));
+  const entries = Object.entries(process.env).filter(([name]) => !gitVars.has(name));
+  return { ...Object.fromEntries(entries), CI: "true", MAILDROP_LIVE_TEST: "0" };
 }
 
 function checkSnapshot(tree, mode, toolsDir) {
   const scratch = mkdtempSync(join(tmpdir(), "simple-maildrop-check-"));
   try {
-    const cwd = join(scratch, "snapshot");
-    mkdirSync(cwd);
+    const cwd = mkdtempSync(join(scratch, "snapshot-"));
     // Use a separate index so unstaged edits and the caller's index stay untouched.
     const index = { ...process.env, GIT_INDEX_FILE: join(scratch, "index") };
     git(["-c", "core.sparseCheckout=false", "read-tree", tree], { env: index });
-    const fileCount = git(["ls-files", "-z", "--", "src", "tests"], { env: index })
-      .split("\0").filter((path) => path.endsWith(".ts")).length;
-    if (fileCount === 0) throw new Error("No TypeScript files to validate.");
+    const fileCount = git(["ls-files", "-z", "--", "src", "tests", "scripts"], { env: index })
+      .split("\0").filter((path) => /^(?:(?:src|tests)\/.*\.ts|scripts\/.*\.mjs)$/.test(path)).length;
+    if (fileCount === 0) throw new Error("No source files to validate.");
     git(["checkout-index", "--all", "--ignore-skip-worktree-bits", `--prefix=${cwd}${sep}`], { env: index });
 
-    const env = { ...process.env, CI: "true", MAILDROP_LIVE_TEST: "0" };
-    for (const key of git(["rev-parse", "--local-env-vars"]).split("\n")) delete env[key];
+    const env = snapshotEnvironment();
     git(["-c", "init.templateDir=", "init", "--quiet"], { cwd, env });
     run("pnpm", ["install", "--frozen-lockfile", "--ignore-scripts"], { cwd, env });
     if (mode !== "codacy") {
