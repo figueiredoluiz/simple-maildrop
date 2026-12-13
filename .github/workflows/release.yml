@@ -1,0 +1,128 @@
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: npm-release
+
+jobs:
+  build:
+    name: Build and test release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - name: Check out the release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.22.3"
+          cache: pnpm
+
+      - name: Verify the release tag
+        id: release
+        shell: bash
+        run: |
+          version=$(node --input-type=module <<'JS'
+          import { readFileSync } from "node:fs";
+          const { name, version } = JSON.parse(readFileSync("package.json", "utf8"));
+          if (name !== "simple-maildrop" || typeof version !== "string"
+              || !/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(version)) {
+            throw new Error("Expected a stable simple-maildrop package version.");
+          }
+          console.log(version);
+          JS
+          )
+          if [[ "$GITHUB_REF" != "refs/tags/v$version" ]]; then
+            echo "Dispatch this workflow from the v$version tag." >&2
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "The release tag must point to a commit on main." >&2
+            exit 1
+          fi
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build and test
+        env:
+          MAILDROP_LIVE_TEST: "0"
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm run build
+          pnpm run typecheck
+          pnpm run prepublishOnly
+
+      - name: Pack the tested release
+        run: npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
+
+      - name: Upload the package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/simple-maildrop-${{ steps.release.outputs.version }}.tgz
+          if-no-files-found: error
+
+  publish:
+    name: Publish to npm
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      id-token: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+    steps:
+      - name: Download the tested package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/npm-package
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.22.3"
+          registry-url: https://registry.npmjs.org/
+          package-manager-cache: false
+
+      - name: Publish with Trusted Publishing
+        run: |
+          npm publish "$RUNNER_TEMP/npm-package/simple-maildrop-$VERSION.tgz" \
+            --ignore-scripts --access public --tag latest --provenance
+
+      - name: Verify the published package
+        shell: bash
+        env:
+          NPM_CONFIG_FETCH_RETRIES: "0"
+        run: |
+          archive="$RUNNER_TEMP/npm-package/simple-maildrop-$VERSION.tgz"
+          expected="sha512-$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)"
+          for attempt in {1..12}; do
+            integrity=$(npm view "simple-maildrop@$VERSION" dist.integrity --prefer-online) &&
+            latest=$(npm view simple-maildrop@latest version --prefer-online) &&
+            if [[ "$integrity" == "$expected" && "$latest" == "$VERSION" ]]; then
+              printf 'Verified simple-maildrop@%s as latest with matching integrity.\n' "$VERSION"
+              exit 0
+            fi
+            if (( attempt < 12 )); then
+              sleep 5
+            fi
+          done
+          echo "npm did not return the expected latest version and integrity." >&2
+          exit 1
