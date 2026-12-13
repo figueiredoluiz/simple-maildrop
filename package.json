@@ -35,6 +35,8 @@
     "build": "pnpm run clean && tsc",
     "test": "vitest run --coverage",
     "typecheck": "tsc -p tsconfig.test.json",
+    "hooks:install": "node scripts/local-hooks.mjs install",
+    "codacy:check": "node scripts/local-hooks.mjs codacy",
     "format": "oxfmt --write src tests",
     "format:check": "oxfmt --check src tests",
     "lint": "oxlint src tests --deny-warnings",
