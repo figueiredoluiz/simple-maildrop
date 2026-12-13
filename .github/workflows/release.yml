@@ -106,23 +106,51 @@ jobs:
           npm publish "$RUNNER_TEMP/npm-package/simple-maildrop-$VERSION.tgz" \
             --ignore-scripts --access public --tag latest --provenance
 
+  verify:
+    name: Verify npm release
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+    steps:
+      - name: Download the tested package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/npm-package
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.22.3"
+          package-manager-cache: false
+
       - name: Verify the published package
         shell: bash
         env:
           NPM_CONFIG_FETCH_RETRIES: "0"
+          NPM_CONFIG_FETCH_TIMEOUT: "10000"
         run: |
           archive="$RUNNER_TEMP/npm-package/simple-maildrop-$VERSION.tgz"
           expected="sha512-$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)"
-          for attempt in {1..12}; do
-            integrity=$(npm view "simple-maildrop@$VERSION" dist.integrity --prefer-online) &&
-            latest=$(npm view simple-maildrop@latest version --prefer-online) &&
-            if [[ "$integrity" == "$expected" && "$latest" == "$VERSION" ]]; then
-              printf 'Verified simple-maildrop@%s as latest with matching integrity.\n' "$VERSION"
-              exit 0
+          # npm can accept a publish before the package and latest tag are visible to readers.
+          deadline=$((SECONDS + 600))
+          while (( SECONDS < deadline )); do
+            if integrity=$(npm view "simple-maildrop@$VERSION" dist.integrity --prefer-online); then
+              if [[ -n "$integrity" && "$integrity" != "$expected" ]]; then
+                echo "npm returned an unexpected tarball integrity for simple-maildrop@$VERSION." >&2
+                exit 1
+              fi
+              if [[ "$integrity" == "$expected" ]] &&
+                 latest=$(npm view simple-maildrop@latest version --prefer-online) &&
+                 [[ "$latest" == "$VERSION" ]]; then
+                printf 'Verified simple-maildrop@%s as latest with matching integrity.\n' "$VERSION"
+                exit 0
+              fi
             fi
-            if (( attempt < 12 )); then
-              sleep 5
-            fi
+            sleep 10
           done
-          echo "npm did not return the expected latest version and integrity." >&2
+          echo "npm did not return the expected latest version and integrity within 10 minutes." >&2
           exit 1
