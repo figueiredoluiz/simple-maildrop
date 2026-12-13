@@ -3,7 +3,7 @@ import { Readable } from "node:stream";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { nativeBodyIterator, watchNativeBody } from "./node-response-body.js";
 import type { NativeBodyObservation } from "./node-response-body.js";
-import { ignoreCleanupError } from "./response-body-shared.js";
+import { ignoreCleanupError, tryRemoveListener } from "./response-body-shared.js";
 import type { ByteIterator, ErrorListener } from "./response-body-shared.js";
 
 type LegacyByteStream = Partial<AsyncIterable<Uint8Array<ArrayBuffer>>> &
@@ -24,7 +24,7 @@ const unsubscribe = (
   event: "close" | "error",
   listener: ErrorListener,
 ): void => {
-  getListenerRemoval(body)?.call(body, event, listener);
+  tryRemoveListener(() => getListenerRemoval(body)?.call(body, event, listener));
 };
 
 type LegacyTeardowns = {

@@ -145,6 +145,43 @@ const checkResponse = async (stage: Stage, fixture: ReturnType<typeof makeLifecy
 };
 
 describe("legacy response lifecycle", () => {
+  it.each(["removeListener", "off"])(
+    "continues legacy stream teardown when %s throws",
+    async (removalMethod) => {
+      const events = new EventEmitter();
+      const remove = vi.fn((event: string | symbol, listener: () => void) => {
+        events.removeListener(event, listener);
+        if (event === "error") throw new Error("listener removal reported an error");
+      });
+      const stop = vi.fn().mockReturnValue({ done: true });
+      const next = vi.fn();
+      const destroy = vi.fn(() => {
+        events.emit("close");
+      });
+      const body = {
+        on: events.on.bind(events),
+        [removalMethod]: remove,
+        [Symbol.asyncIterator]: () => ({ next, return: stop }),
+        destroy,
+      };
+      const fetch = vi.fn().mockResolvedValueOnce({ ok: false, status: 307, body });
+
+      await expect(Maildrop({ fetch }).getStatus()).rejects.toMatchObject({ status: 307 });
+      expect(next).not.toHaveBeenCalled();
+      expect(stop).toHaveBeenCalledOnce();
+      expect(destroy).toHaveBeenCalledOnce();
+      await vi.waitFor(() => {
+        expect(events.eventNames()).toEqual([]);
+      });
+      expect(remove.mock.calls.map(([event]) => event)).toEqual([
+        "error",
+        "close",
+        "error",
+        "close",
+      ]);
+    },
+  );
+
   it.each(cases)("$stage with $shape and destroy mode $destroyMode", async (scenario) => {
     const { shape, stage, destroyMode } = scenario;
     const fixture = makeLifecycle(shape, stage, destroyMode);

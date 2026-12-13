@@ -5,8 +5,35 @@ import Maildrop, {
   MaildropResponseError,
   MaildropTimeoutError,
 } from "../src/index.js";
+import { watchNativeBody } from "../src/node-response-body.js";
 
 describe("Maildrop Node response streams", () => {
+  it.each(["error", "close"])(
+    "rolls back failed native %s listener registration",
+    async (event) => {
+      const body = new Readable({ read: () => undefined });
+      const setupError = new Error("listener registration failed");
+      const rejectRegistration = (name: string | symbol) => {
+        if (name !== event) return;
+        body.off("newListener", rejectRegistration);
+        throw setupError;
+      };
+      body.on("newListener", rejectRegistration);
+
+      expect(() => watchNativeBody(body)).toThrow(setupError);
+      expect(body.eventNames()).toEqual([]);
+
+      const observer = watchNativeBody(body);
+      expect(watchNativeBody(body)).toBe(observer);
+      expect(body.listenerCount("error")).toBe(1);
+      expect(body.listenerCount("close")).toBe(1);
+      observer.release();
+      await vi.waitFor(() => {
+        expect(body.eventNames()).toEqual([]);
+      });
+    },
+  );
+
   it("reads successful responses from a Node byte stream", async () => {
     const body = Readable.from([Buffer.from('{"data":'), Buffer.from('{"status":"operational"}}')]);
     const fetch = vi.fn().mockResolvedValueOnce({ ok: true, status: 200, body });

@@ -4,6 +4,7 @@ import {
   ignoreCleanupError,
   maxErrorBodyBytes,
   prematureBodyClose,
+  tryRemoveListener,
 } from "./response-body-shared.js";
 import type { ByteIterator, ErrorListener } from "./response-body-shared.js";
 
@@ -97,8 +98,8 @@ export const watchNativeBody = (body: Readable): NativeBodyObservation => {
     if (observation.signal.aborted) return;
     observation.abort();
     nativeBodyObservers.delete(body);
-    body.removeListener("error", onError);
-    body.removeListener("close", onClose);
+    tryRemoveListener(() => body.removeListener("error", onError));
+    tryRemoveListener(() => body.removeListener("close", onClose));
   };
   const reportError = (error: unknown) => {
     for (const reader of readers) reader(error);
@@ -122,9 +123,14 @@ export const watchNativeBody = (body: Readable): NativeBodyObservation => {
       .catch(ignoreCleanupError);
   };
   const observer = { readers, release };
+  try {
+    body.on("error", onError);
+    body.once("close", onClose);
+  } catch (error) {
+    stop();
+    throw error;
+  }
   nativeBodyObservers.set(body, observer);
-  body.on("error", onError);
-  body.once("close", onClose);
   observeNativeClose(new WeakRef(body), new WeakRef(onClose), observation.signal);
   return observer;
 };
