@@ -50,3 +50,52 @@ jobs:
 
       - name: Audit dependencies
         run: pnpm audit
+
+      - name: Pack and verify the package
+        run: |
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
+          sh tests/compat/prepare.sh "$RUNNER_TEMP"/simple-maildrop-*.tgz "$RUNNER_TEMP/modern-consumer"
+          (cd "$RUNNER_TEMP/modern-consumer" && node modern.mjs)
+
+      - name: Upload the package tarball
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: simple-maildrop-package
+          path: ${{ runner.temp }}/simple-maildrop-*.tgz
+          if-no-files-found: error
+
+  compat:
+    name: Compatibility on Node ${{ matrix.node }}
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]
+        include:
+          - node: "13.0.0"
+          - node: "13.1.0"
+    steps:
+      - name: Check out the consumer tests
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the package tarball
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: simple-maildrop-package
+          path: ${{ runner.temp }}/compat-package
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          check-latest: true
+
+      - name: Run the packed consumer against a local HTTPS fixture
+        run: |
+          sh tests/compat/prepare.sh "$RUNNER_TEMP"/compat-package/*.tgz "$RUNNER_TEMP/compat-consumer"
+          cd "$RUNNER_TEMP/compat-consumer"
+          node consumer.cjs

@@ -15,7 +15,8 @@ operation in the public schema.
 
 ## Requirements
 
-- Node.js 24 or newer
+- Node.js 24 or newer for the main entry point
+- Node.js 6.17.1 or newer for the [compatibility entry point](#legacy-nodejs)
 - pnpm 11 or newer for local development
 
 ## Installation
@@ -25,6 +26,26 @@ Install with pnpm:
 ```bash
 pnpm add simple-maildrop
 ```
+
+## Legacy Node.js
+
+The same npm package contains a CommonJS build for legacy applications.
+
+```bash
+npm install simple-maildrop
+```
+
+```js
+const { Maildrop } = require("simple-maildrop/compat");
+const maildrop = Maildrop();
+```
+
+The compatibility entry point uses the same Maildrop operations and result
+types. Its HTTPS transport verifies certificates, requires TLS 1.2 or later,
+rejects redirects and compressed responses, and enforces the same request
+deadline and body size limits. Its client options are `endpoint` and `timeout`.
+Node.js versions past [end-of-life](https://nodejs.org/en/about/eol) lack
+upstream security updates.
 
 ## API
 

@@ -1,0 +1,10 @@
+{
+  "overrides": [
+    {
+      "files": ["tests/compat/consumer.cjs"],
+      "options": {
+        "trailingComma": "es5"
+      }
+    }
+  ]
+}

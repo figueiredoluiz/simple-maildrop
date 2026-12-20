@@ -17,29 +17,33 @@
       "types": "./lib/index.d.ts",
       "import": "./lib/index.js",
       "default": "./lib/index.js"
-    }
+    },
+    "./compat": "./compat/lib/compat/index.js"
   },
   "sideEffects": false,
   "type": "module",
   "engines": {
-    "node": ">=24"
+    "node": ">=6.17.1"
   },
   "packageManager": "pnpm@11.29.1",
   "files": [
     "lib/**/*",
     "src/**/*",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "compat/package.json",
+    "compat/lib/**/*"
   ],
   "scripts": {
     "clean": "node --eval \"require('node:fs').rmSync('lib', { recursive: true, force: true })\"",
-    "build": "pnpm run clean && tsc",
+    "build": "pnpm run clean && tsc && pnpm run build:compat",
+    "build:compat": "node --eval \"require('node:fs').rmSync('compat/lib', { recursive: true, force: true })\" && tsc -p tsconfig.compat.json",
     "test": "vitest run --coverage",
-    "typecheck": "tsc -p tsconfig.test.json",
+    "typecheck": "tsc -p tsconfig.test.json && tsc -p tsconfig.compat.json --noEmit",
     "hooks:install": "node scripts/local-hooks.mjs install",
     "codacy:check": "node scripts/local-hooks.mjs codacy",
-    "format": "oxfmt --write src tests",
-    "format:check": "oxfmt --check src tests",
-    "lint": "oxlint src tests --deny-warnings",
+    "format": "oxfmt --write src tests compat/index.ts",
+    "format:check": "oxfmt --check src tests compat/index.ts",
+    "lint": "oxlint src tests compat/index.ts --deny-warnings",
     "prepare": "pnpm run build",
     "prepublishOnly": "pnpm test && pnpm run lint",
     "preversion": "pnpm run lint",

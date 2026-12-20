@@ -1,5 +1,10 @@
 import type { GraphQLError } from "./types.js";
 
+// Preserve the standard Error.cause descriptor on runtimes predating ErrorOptions.
+const setCause = (error: Error, cause: unknown): void => {
+  Object.defineProperty(error, "cause", { value: cause, configurable: true, writable: true });
+};
+
 export abstract class MaildropError extends Error {}
 
 export class MaildropApiError extends MaildropError {
@@ -28,7 +33,8 @@ export class MaildropHttpError extends MaildropError {
 
 export class MaildropResponseError extends MaildropError {
   constructor(message: string, cause: unknown) {
-    super(message, { cause });
+    super(message);
+    setCause(this, cause);
     this.name = "MaildropResponseError";
   }
 }
@@ -37,7 +43,8 @@ export class MaildropTimeoutError extends MaildropError {
   readonly timeout: number;
 
   constructor(timeout: number, cause: unknown) {
-    super(`Maildrop API request timed out after ${timeout}ms`, { cause });
+    super(`Maildrop API request timed out after ${timeout}ms`);
+    setCause(this, cause);
     this.name = "MaildropTimeoutError";
     this.timeout = timeout;
   }

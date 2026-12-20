@@ -1,0 +1,6 @@
+{
+  "private": true,
+  "type": "commonjs",
+  "main": "lib/compat/index.js",
+  "types": "lib/compat/index.d.ts"
+}
