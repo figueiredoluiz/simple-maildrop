@@ -19,6 +19,61 @@ const byteOrderMark = "\uFEFF";
 const timeout = 1000;
 const requests = [];
 const sockets = new Set();
+const pingData = { ping: "hello" };
+const pingBody = JSON.stringify({ data: pingData });
+const identityEncodings = [
+  ["/identity-empty", ""],
+  ["/identity-case", "Identity"],
+  ["/identity-list", "identity, , IDENTITY"],
+];
+const routes = new Map([
+  ["/success", { body: pingBody }],
+  ["/bom", { body: byteOrderMark + pingBody }],
+  [
+    "/graphql-error",
+    { body: JSON.stringify({ errors: [{ message: "fixture error" }], data: null }) },
+  ],
+  ["/bad-json", { body: "invalid JSON" }],
+  [
+    "/redirect",
+    { status: 307, headers: { location: "/success" }, body: "redirect body", leaveOpen: true },
+  ],
+  [
+    "/large-error",
+    { status: 502, body: byteOrderMark + "x".repeat(maxErrorBodyBytes + 1024), leaveOpen: true },
+  ],
+  ["/large-success", { body: Buffer.alloc(maxResponseBytes + 1, "x") }],
+  ["/compressed", { headers: { "content-encoding": "gzip" } }],
+  ["/mixed-encoding", { headers: { "content-encoding": "identity, gzip" }, body: pingBody }],
+  ["/stall", { body: '{"data":', leaveOpen: true }],
+  ["/close", { headers: { "content-length": 64 }, body: "{", closeEarly: true }],
+  ...identityEncodings.map(([path, encoding]) => [
+    path,
+    { headers: { "content-encoding": encoding }, body: pingBody },
+  ]),
+]);
+
+function sendFixtureResponse(request, response) {
+  const {
+    status = 200,
+    headers,
+    body,
+    leaveOpen,
+    closeEarly,
+  } = routes.get(request.url) || {
+    status: 404,
+  };
+  response.writeHead(status, headers);
+  if (closeEarly) {
+    response.write(body, () => {
+      request.socket.destroy();
+    });
+  } else if (leaveOpen) {
+    response.write(body);
+  } else {
+    response.end(body);
+  }
+}
 
 const server = https.createServer(
   { cert, key, secureProtocol: "TLSv1_2_method" },
@@ -30,54 +85,20 @@ const server = https.createServer(
     });
     request.on("end", () => {
       requests.push({ path: request.url, body: JSON.parse(body), method: request.method });
-      switch (request.url) {
-        case "/success":
-          response.end(JSON.stringify({ data: { ping: "hello" } }));
-          break;
-        case "/bom":
-          response.end(byteOrderMark + JSON.stringify({ data: { ping: "hello" } }));
-          break;
-        case "/graphql-error":
-          response.end(JSON.stringify({ errors: [{ message: "fixture error" }], data: null }));
-          break;
-        case "/bad-json":
-          response.end("invalid JSON");
-          break;
-        case "/redirect":
-          response.writeHead(307, { location: "/success" });
-          response.write("redirect body");
-          break;
-        case "/large-error":
-          response.writeHead(502);
-          response.write(byteOrderMark + "x".repeat(maxErrorBodyBytes + 1024));
-          break;
-        case "/large-success":
-          response.end(Buffer.alloc(maxResponseBytes + 1, "x"));
-          break;
-        case "/compressed":
-          response.writeHead(200, { "content-encoding": "gzip" });
-          response.end();
-          break;
-        case "/stall":
-          response.write('{"data":');
-          break;
-        case "/close":
-          response.writeHead(200, { "content-length": 64 });
-          response.write("{", () => request.socket.destroy());
-          break;
-        default:
-          response.writeHead(404);
-          response.end();
-      }
+      sendFixtureResponse(request, response);
     });
   }
 );
 
 server.on("connection", (socket) => {
   sockets.add(socket);
-  socket.once("close", () => sockets.delete(socket));
+  socket.once("close", () => {
+    sockets.delete(socket);
+  });
 });
-server.on("clientError", (error, socket) => socket.destroy());
+server.on("clientError", (_error, socket) => {
+  socket.destroy();
+});
 
 function rejectWith(promise, check) {
   return promise.then(
@@ -90,11 +111,79 @@ function rejectWith(promise, check) {
   );
 }
 
-function expectedError(ErrorClass, message) {
+function expectedError(ErrorClass, message, check) {
   return (error) => {
     assert(error instanceof ErrorClass, String(error));
     if (message) assert(message.test(error.message), error.message);
+    if (check) check(error);
   };
+}
+
+const successfulPaths = ["/bom", ...identityEncodings.map(([path]) => path)];
+const errorCases = [
+  [
+    "/graphql-error",
+    MaildropApiError,
+    /fixture error/,
+    (error) => {
+      assert.strictEqual(error.data, null);
+    },
+  ],
+  [
+    "/bad-json",
+    MaildropResponseError,
+    /invalid JSON/,
+    (error) => {
+      assert(error.cause instanceof SyntaxError);
+    },
+  ],
+  [
+    "/redirect",
+    MaildropHttpError,
+    undefined,
+    (error) => {
+      assert.strictEqual(error.status, 307);
+      assert.strictEqual(requests.filter((request) => request.path === "/success").length, 1);
+    },
+  ],
+  [
+    "/large-error",
+    MaildropHttpError,
+    undefined,
+    (error) => {
+      assert.strictEqual(error.status, 502);
+      assert.strictEqual(
+        error.body,
+        "x".repeat(maxErrorBodyBytes - Buffer.byteLength(byteOrderMark))
+      );
+    },
+  ],
+  ["/large-success", MaildropResponseError, /exceeded 8388608 bytes/],
+  ["/compressed", MaildropResponseError, /identity encoding/],
+  ["/mixed-encoding", MaildropResponseError, /identity encoding/],
+  ["/stall", MaildropTimeoutError, /timed out/],
+  ["/close", MaildropResponseError, /closed before reaching EOF/],
+];
+
+function verifyResponses(client) {
+  const successful = successfulPaths.reduce(
+    (pending, path) =>
+      pending.then(() =>
+        client(path)
+          .ping()
+          .then((result) => {
+            assert.deepStrictEqual(result, pingData, path);
+          })
+      ),
+    Promise.resolve()
+  );
+  return errorCases.reduce(
+    (pending, [path, ErrorClass, message, check]) =>
+      pending.then(() =>
+        rejectWith(client(path).ping(), expectedError(ErrorClass, message, check))
+      ),
+    successful
+  );
 }
 
 function verify(base) {
@@ -109,7 +198,7 @@ function verify(base) {
       return client("/success").ping({ message: "hello" });
     })
     .then((result) => {
-      assert.deepStrictEqual(result, { ping: "hello" });
+      assert.deepStrictEqual(result, pingData);
       assert.strictEqual(requests[0].method, "POST");
       assert.deepStrictEqual(requests[0].body.variables, { message: "hello" });
       assert(/query Ping/.test(requests[0].body.query));
@@ -117,57 +206,8 @@ function verify(base) {
     })
     .then(() => {
       assert.strictEqual(requests.length, 1);
-      return rejectWith(client("/graphql-error").ping(), (error) => {
-        expectedError(MaildropApiError, /fixture error/)(error);
-        assert.strictEqual(error.data, null);
-      });
-    })
-    .then(() => client("/bom").ping())
-    .then((result) => assert.deepStrictEqual(result, { ping: "hello" }))
-    .then(() =>
-      rejectWith(client("/bad-json").ping(), (error) => {
-        expectedError(MaildropResponseError, /invalid JSON/)(error);
-        assert(error.cause instanceof SyntaxError);
-      })
-    )
-    .then(() =>
-      rejectWith(client("/redirect").ping(), (error) => {
-        expectedError(MaildropHttpError)(error);
-        assert.strictEqual(error.status, 307);
-        assert.strictEqual(requests.filter((request) => request.path === "/success").length, 1);
-      })
-    )
-    .then(() =>
-      rejectWith(client("/large-error").ping(), (error) => {
-        expectedError(MaildropHttpError)(error);
-        assert.strictEqual(error.status, 502);
-        assert.strictEqual(
-          error.body,
-          "x".repeat(maxErrorBodyBytes - Buffer.byteLength(byteOrderMark))
-        );
-      })
-    )
-    .then(() =>
-      rejectWith(
-        client("/large-success").ping(),
-        expectedError(MaildropResponseError, /exceeded 8388608 bytes/)
-      )
-    )
-    .then(() =>
-      rejectWith(
-        client("/compressed").ping(),
-        expectedError(MaildropResponseError, /identity encoding/)
-      )
-    )
-    .then(() =>
-      rejectWith(client("/stall").ping(), expectedError(MaildropTimeoutError, /timed out/))
-    )
-    .then(() =>
-      rejectWith(
-        client("/close").ping(),
-        expectedError(MaildropResponseError, /closed before reaching EOF/)
-      )
-    );
+      return verifyResponses(client);
+    });
 }
 
 server.listen(0, "127.0.0.1", () => {
@@ -184,7 +224,9 @@ server.listen(0, "127.0.0.1", () => {
       }
     )
     .then(() => {
-      sockets.forEach((socket) => socket.destroy());
+      sockets.forEach((socket) => {
+        socket.destroy();
+      });
       server.close();
     });
 });

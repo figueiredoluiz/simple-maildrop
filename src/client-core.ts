@@ -58,7 +58,7 @@ export const decodeGraphQLData = <R>(text: string): R => {
   return payload.data;
 };
 
-type GraphQLRequest = <V, R>(query: string, variables: V) => Promise<R>;
+type GraphQLRequest = <V, R>(...[,]: [query: string, variables: V]) => Promise<R>;
 type Validator<V> = (...[,]: [V | undefined]) => V;
 
 const validateMailboxVariables = (variables: MailboxVariables | undefined): MailboxVariables => {

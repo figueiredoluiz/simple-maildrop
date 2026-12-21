@@ -145,7 +145,7 @@ function analyze(cwd, env, toolsDir, scratch, fileCount) {
   const analysis = spawnSync(process.execPath, [
     codacyCli(toolsDir), "analyze", ".", "--no-update-notifier", "--no-log",
     "--fail-if-missing", "--config-file", config,
-    "--files", "src/**/*.ts", "tests/**/*.ts", "scripts/**/*.mjs", "compat/index.ts", "tests/compat/modern.mjs",
+    "--files", "src/**/*.ts", "tests/**/*.ts", "scripts/**/*.mjs", "compat/index.ts", "tests/compat/modern.mjs", "tests/compat/consumer.cjs",
     "--parallel-tools", "3", "--tool-timeout", "60000",
     "--output-format", "json",
   ], {
@@ -177,7 +177,7 @@ function checkSnapshot(tree, mode, toolsDir) {
     const index = { ...process.env, GIT_INDEX_FILE: join(scratch, "index") };
     git(["-c", "core.sparseCheckout=false", "read-tree", tree], { env: index });
     const fileCount = git(["ls-files", "-z", "--", "src", "tests", "scripts", "compat/index.ts"], { env: index })
-      .split("\0").filter((path) => /^(?:(?:src|tests)\/.*\.ts|scripts\/.*\.mjs|compat\/index\.ts|tests\/compat\/modern\.mjs)$/.test(path)).length;
+      .split("\0").filter((path) => /^(?:(?:src|tests)\/.*\.ts|scripts\/.*\.mjs|compat\/index\.ts|tests\/compat\/(?:modern\.mjs|consumer\.cjs))$/.test(path)).length;
     if (fileCount === 0) throw new Error("No source files to validate.");
     git(["checkout-index", "--all", "--ignore-skip-worktree-bits", `--prefix=${cwd}${sep}`], { env: index });
 

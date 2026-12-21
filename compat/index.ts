@@ -41,7 +41,9 @@ export type MaildropOptions = {
   timeout?: number;
 };
 
-type CompleteResponse = (error: Error | undefined, body?: string, cancel?: boolean) => void;
+type CompleteResponse = (
+  ...[,]: [error: Error | undefined, body?: string, cancel?: boolean]
+) => void;
 
 const incompleteBody = () =>
   new MaildropResponseError("Maildrop API response body closed before reaching EOF", undefined);
@@ -64,7 +66,11 @@ function collectResponse(response: IncomingMessage, complete: CompleteResponse):
   }
 
   const encoding = response.headers["content-encoding"];
-  if (encoding !== undefined && encoding !== "identity") {
+  const hasEncodedBody = encoding?.split(",").some((value) => {
+    const coding = value.trim().toLowerCase();
+    return coding !== "" && coding !== "identity";
+  });
+  if (hasEncodedBody) {
     complete(
       new MaildropResponseError("Maildrop API response requires identity encoding", undefined),
       "",
@@ -76,7 +82,9 @@ function collectResponse(response: IncomingMessage, complete: CompleteResponse):
   const limit = httpError ? maxErrorBodyBytes : maxResponseBytes;
   let bytes: Buffer = Buffer.alloc(0);
   let length = 0;
-  const unreadableBody = () => complete(incompleteBody(), "", true);
+  const unreadableBody = () => {
+    complete(incompleteBody(), "", true);
+  };
   const responseText = () => bytes.toString("utf8", 0, length).replace(/^\uFEFF/, "");
 
   response.on("aborted", unreadableBody);
@@ -157,7 +165,9 @@ function readResponse(endpoint: URL, body: string, timeout: number): Promise<str
       complete(new MaildropTimeoutError(timeout, undefined), "", true);
     }, timeout);
 
-    request.on("error", (error: Error) => complete(error));
+    request.on("error", (error: Error) => {
+      complete(error);
+    });
     request.once("response", (response) => {
       if (finished) {
         response.on("error", () => undefined);
