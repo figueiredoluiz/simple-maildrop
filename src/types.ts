@@ -13,12 +13,6 @@ export type MessageVariables = {
 
 export type EmptyVariables = Record<string, never>;
 
-export type MaildropOptions = {
-  endpoint?: string;
-  fetch?: typeof globalThis.fetch;
-  timeout?: number;
-};
-
 export type Message = {
   id: string | null;
   ip: string | null;

@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "target": "ES2015",
+    "lib": ["ES2015"],
+    "module": "CommonJS",
+    "moduleResolution": "Bundler",
+    "rootDir": ".",
+    "outDir": "./compat/lib",
+    "declarationMap": false
+  },
+  "files": ["compat/index.ts"],
+  "include": []
+}

@@ -1,8 +1,8 @@
 import type { Readable } from "node:stream";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+import { maxErrorBodyBytes } from "./client-core.js";
 import {
   ignoreCleanupError,
-  maxErrorBodyBytes,
   prematureBodyClose,
   tryRemoveListener,
 } from "./response-body-shared.js";

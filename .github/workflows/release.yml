@@ -66,8 +66,13 @@ jobs:
           pnpm run typecheck
           pnpm run prepublishOnly
 
-      - name: Pack the tested release
-        run: npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
+      - name: Pack and verify the release
+        run: |
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
+          sh tests/compat/prepare.sh "$RUNNER_TEMP"/simple-maildrop-*.tgz "$RUNNER_TEMP/release-consumer"
+          cd "$RUNNER_TEMP/release-consumer"
+          node modern.mjs
+          node consumer.cjs
 
       - name: Upload the package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

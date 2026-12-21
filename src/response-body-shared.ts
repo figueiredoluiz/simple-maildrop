@@ -3,8 +3,6 @@ import { MaildropResponseError } from "./errors.js";
 export type ByteIterator = AsyncIterator<Uint8Array<ArrayBuffer>>;
 export type ErrorListener = (...[,]: [unknown]) => void;
 
-export const maxErrorBodyBytes = 64 * 1024;
-
 export const ignoreCleanupError = (): void => undefined;
 
 export const tryRemoveListener = (remove: () => unknown): void => {
