@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0
+
+- Added the CommonJS `simple-maildrop/compat` entry point for Node.js 6.17.1 and newer.
+- Added packed-package compatibility tests across Node.js 6 through 26.
+- Updated development dependencies and moved the release workflow to Node.js 24.24.0.
+
 ## 1.0.0
 
 - Declared the existing Maildrop client methods, request options, response types, and error classes stable.
